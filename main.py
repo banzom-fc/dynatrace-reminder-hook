@@ -46,7 +46,7 @@ def create_google_chat_payload(problems):
     # Create a small section for each problem
     for problem in problems:
         service_name = extract_service_name(problem)
-        problem_url = f"{DYNATRACE_URL}/#problems/problemdetails;id={problem.get('problemId')}"
+        problem_url = f"{DYNATRACE_URL}#problems/problemdetails;gtf=-2h;gf=all;pid={problem.get('problemId')}"
         
         widget = {
             "decoratedText": {
