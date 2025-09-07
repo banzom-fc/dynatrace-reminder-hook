@@ -2,16 +2,29 @@ import os
 import sys
 import requests
 from dotenv import load_dotenv
+from datetime import datetime
 
 load_dotenv()
 DYNATRACE_URL = os.getenv("DYNATRACE_URL")
 DYNATRACE_API_TOKEN = os.getenv("DYNATRACE_API_TOKEN")
 GOOGLE_CHAT_WEBHOOK_URL = os.getenv("GOOGLE_CHAT_WEBHOOK_URL")
 
+def log_message(message, is_error=False):
+    """
+    Prints a message to the console with a timestamp.
+    Directs output to stderr if it's an error message.
+    """
+    timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    log_entry = f"[{timestamp}] {message}"
+    
+    if is_error:
+        print(log_entry, file=sys.stderr)
+    else:
+        print(log_entry)
+
 def has_closing_comment(problem_id, dt_url, headers):
     """
     Checks if a Dynatrace problem has a comment containing the word "closed".
-    This is used to manually mute notifications for a specific problem.
     """
     comments_endpoint = f"{dt_url}/api/v2/problems/{problem_id}/comments"
     try:
@@ -20,10 +33,10 @@ def has_closing_comment(problem_id, dt_url, headers):
         data = response.json()
         for comment in data.get("comments", []):
             if "closed" in comment.get("content", "").lower():
-                print(f"  -> Problem {problem_id} has a 'closed' comment. Skipping.")
+                log_message(f"  -> Problem {problem_id} has a 'closed' comment. Skipping.")
                 return True
     except requests.exceptions.RequestException as e:
-        print(f"  -> Warning: Could not fetch comments for problem {problem_id}. Error: {e}", file=sys.stderr)
+        log_message(f"  -> Warning: Could not fetch comments for problem {problem_id}. Error: {e}", is_error=True)
     return False
 
 def extract_service_name(problem):
@@ -43,14 +56,13 @@ def create_google_chat_payload(problems):
         return None
 
     card_widgets = []
-    # Create a small section for each problem
-    for problem in problems:
+    for i, problem in enumerate(problems):
         service_name = extract_service_name(problem)
         problem_url = f"{DYNATRACE_URL}#problems/problemdetails;gtf=-2h;gf=all;pid={problem.get('problemId')}"
         
         widget = {
             "decoratedText": {
-                "topLabel": f"{problem.get('displayId')} - {problem.get('severityLevel', 'N/A')}",
+                "topLabel": f"<b>{problem.get('displayId')}</b> | {problem.get('severityLevel', 'N/A')}",
                 "text": f"<b>{problem.get('title', 'No Title')}</b>\n<i>Affected Service: {service_name}</i>",
                 "wrapText": True,
                 "button": {
@@ -64,11 +76,9 @@ def create_google_chat_payload(problems):
             }
         }
         card_widgets.append(widget)
-        # Add a divider between problems, but not after the last one
-        if problem != problems[-1]:
+        if i < len(problems) - 1:
             card_widgets.append({"divider": {}})
 
-    # Assemble the final card payload
     payload = {
         "cardsV2": [{
             "cardId": "dynatrace_problems",
@@ -92,10 +102,10 @@ def send_notification(url, payload):
     try:
         response = requests.post(url, json=payload)
         response.raise_for_status()
-        print("Successfully sent notification to Google Chat.")
+        log_message("Successfully sent notification to Google Chat.")
         return True
     except requests.exceptions.RequestException as e:
-        print(f"Error calling webhook: {e}", file=sys.stderr)
+        log_message(f"Error calling webhook: {e}", is_error=True)
         return False
 
 def get_and_process_open_problems(dt_url, dt_token):
@@ -104,27 +114,24 @@ def get_and_process_open_problems(dt_url, dt_token):
     """
     api_endpoint = f"{dt_url}/api/v2/problems"
     headers = {"Authorization": f"Api-Token {dt_token}"}
-    
-    # Request all the fields we need in a single API call for efficiency
     params = {
         "problemSelector": "status(\"OPEN\")",
         "fields": "problemId,displayId,title,severityLevel,affectedEntities",
-        "pageSize": 10 # Adjust if you have more than 100 open problems
+        "pageSize": 10
     }
     
-    print("Querying Dynatrace API for open problems...")
+    log_message("Querying Dynatrace API for open problems...")
     try:
         response = requests.get(api_endpoint, headers=headers, params=params)
         response.raise_for_status()
         all_open_problems = response.json().get("problems", [])
         
         if not all_open_problems:
-            print("No open problems found.")
+            log_message("No open problems found.")
             return []
 
-        print(f"Found {len(all_open_problems)} total open problem(s). Checking for 'closed' comments...")
+        log_message(f"Found {len(all_open_problems)} total open problem(s). Checking for 'closed' comments...")
         
-        # Filter out problems that have a "closed" comment
         active_problems = [
             p for p in all_open_problems 
             if not has_closing_comment(p['problemId'], dt_url, headers)
@@ -133,26 +140,25 @@ def get_and_process_open_problems(dt_url, dt_token):
         return active_problems
 
     except requests.exceptions.RequestException as e:
-        print(f"Error connecting to Dynatrace API: {e}", file=sys.stderr)
+        log_message(f"Error connecting to Dynatrace API: {e}", is_error=True)
         return []
 
 if __name__ == "__main__":
-    # Validate configuration
+    log_message("--- Script execution started ---")
+    
     if not all([DYNATRACE_URL, DYNATRACE_API_TOKEN, GOOGLE_CHAT_WEBHOOK_URL]):
-        print("Error: DYNATRACE_URL, DYNATRACE_API_TOKEN, and GOOGLE_CHAT_WEBHOOK_URL must be set in .env file.", file=sys.stderr)
+        log_message("Error: DYNATRACE_URL, DYNATRACE_API_TOKEN, and GOOGLE_CHAT_WEBHOOK_URL must be set in .env file.", is_error=True)
         sys.exit(1)
 
-    # Get the list of problems that need to be reported
     problems_to_report = get_and_process_open_problems(DYNATRACE_URL, DYNATRACE_API_TOKEN)
     
-    # Only proceed if there are problems to report
     if problems_to_report:
-        print(f"\n{len(problems_to_report)} active problem(s) to report. Creating payload...")
-        # Create the Google Chat message payload
+        log_message(f"{len(problems_to_report)} active problem(s) to report. Creating payload...")
         google_chat_payload = create_google_chat_payload(problems_to_report)
         
-        # Send the notification
         if google_chat_payload:
             send_notification(GOOGLE_CHAT_WEBHOOK_URL, google_chat_payload)
     else:
-        print("\nNo active problems to report. No notification will be sent.")
+        log_message("No active problems to report. No notification will be sent.")
+
+    log_message("--- Script execution finished ---")
