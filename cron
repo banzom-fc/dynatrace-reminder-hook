@@ -1,0 +1,2 @@
+# Run the Dynatrace to Google Chat script every 15 minutes
+*/15 * * * * /usr/bin/python3 /path/to/your/project/main.py >> /path/to/your/project/cron.log 2>&1

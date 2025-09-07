@@ -11,3 +11,6 @@ wheels/
 
 # Env 
 .env
+
+# Log files
+*.log
